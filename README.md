@@ -29,3 +29,11 @@ docker compose exec -T backend python -m scripts.seed_demo
 6. 主管用 `POST /installations/{id}/verify` 填同位置三排复测。后排功率均值下降至少 3 dB 且任一点上升不超过 1 dB 时签位。
 
 标准化后以 RBF 核岭回归估计后排衰减。种子有 36 条对照试装，特征为键区宽、围板高和角度。现场验收按后排三个点的能量平均进行。展示采用合成测量。状态与角度定义在 `backend/migrations` 和 `backend/domain`。五服务为 Nginx、FastAPI、worker、PostgreSQL 与 Redis。可仅启 db 和 redis 后安装 requirements，在 backend 中运行 `uvicorn main:app` 与 `python -m core.queue_worker`。端口、JWT、是否 seed 见 `.env.example`。MIT License。
+
+## 实测回流与排板依据
+
+每次独立实测确认（签位或退回）都会写入 `fit_evidence`，沿用预约时记下的桌宽和围板高度，不随后续更换的围板或目录改动漂移。迟到的复测和退回的复测同样入账，因此同尺寸的宽键桌下一次排板即可看到其他桌的实测衰减，而不是只靠 36 条种子试装外推。已签位的桌保留签位当时那块围板和那个角度。
+
+- `POST /evidence/backfill`：以批号补录历史实测，单次事务。中断后以同一批号和同一批条目重放即可续完；重复条目不再入账，同键不同值会被拒绝。批号归首个提交人所有。补录结束后未决桌在**同一个快照**上重算，不会混用补录前后两版依据。
+- `POST /surveys/rank-screens`（批量）：一次请求最多 100 张桌，共用同一证据快照和同一个模型；worker 也把队列里的排板任务合成一批处理，二十张桌同时排板的候选列表在百毫秒级出现。
+- 每张 `sound_surveys` 记录 `evidence_watermark`，即可查看该桌候选所依据的最新证据编号；`GET /evidence` 与 `GET /evidence/batches/{code}` 可核对流水和批号进度。

@@ -25,13 +25,38 @@ def publish_heartbeat():
 
 def perform_one() -> bool:
     with transaction() as conn:
-        job = conn.execute(
+        jobs = conn.execute(
             "SELECT id, kind, payload FROM jobs WHERE status='queued' "
-            "ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"
-        ).fetchone()
-        if job is None:
+            "ORDER BY id LIMIT 50 FOR UPDATE SKIP LOCKED"
+        ).fetchall()
+        if not jobs:
             return False
+        if all(job["kind"] == "rank-screens" for job in jobs):
+            # Rank the whole visible queue together: one evidence snapshot,
+            # one model, so a 20-desk morning burst is scored in one pass.
+            from domain.candidates import rank_queued
 
+            results, _until, _trained = rank_queued(
+                conn, [job["payload"]["survey_id"] for job in jobs]
+            )
+            for job in jobs:
+                ok, value = results[job["payload"]["survey_id"]]
+                if not ok:
+                    conn.execute(
+                        "UPDATE jobs SET status='failed', error=%s, completed_at=now() WHERE id=%s",
+                        (value if isinstance(value, str) else "Ranking was not possible", job["id"]),
+                    )
+                    continue
+                try:
+                    with conn.transaction():
+                        conn.execute(
+                            "UPDATE jobs SET status='succeeded', result=%s, completed_at=now() WHERE id=%s",
+                            (Jsonb(value), job["id"]),
+                        )
+                except Exception:
+                    log.exception("Job %s could not be completed", job["id"])
+            return True
+        job = jobs[0]
         try:
             with conn.transaction():
                 result = Jsonb(run(conn, job["kind"], job["payload"]))
